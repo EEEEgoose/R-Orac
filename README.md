@@ -2,7 +2,7 @@
 
 R-orca 是雷鸟 RayNeo iO 智能眼镜的 Rapp 应用（应用 ID `com.orca.rorca`），配合手机 Host 和本机 Mac WSS 桥接使用。它把桌面 Orca 的 Agent 状态带到眼镜和手机上，让用户在离开电脑屏幕时仍能查看进展、审批和发送简短指令。
 
-> 本仓库只包含 Rapp 应用 `ROrca/`。Mac 端桥接服务、设计文档和本地验证材料不在本仓库中，需要单独准备。
+> 本仓库只包含 R-orca 的 Rapp 应用源码。Mac 端桥接服务、设计文档和本地验证材料不在本仓库中，需要单独准备。
 
 ## 功能
 
@@ -16,18 +16,17 @@ R-orca 是雷鸟 RayNeo iO 智能眼镜的 Rapp 应用（应用 ID `com.orca.ror
 ## 目录
 
 ```text
-ROrca/
-  src/
-    main.ts             # 场景入口
-    GlassesScene.ts     # 540×220 单绿 HUD
-    PhoneScene.ts       # 手机控制台
-    bridgeStore.ts      # 桥接配对、连接、重连与状态
-    protocol.ts         # 桥接协议类型与解析
-    gestureDetector.ts  # 旋钮/输入手势
-    headGestures.ts     # IMU 点头/摇头识别与校准
-    speech.ts           # 语音能力与识别流程
-  manifest.json         # 应用清单、场景与权限
-  res/                  # 图标、字符串与资源
+src/
+  main.ts             # 场景入口
+  GlassesScene.ts     # 540×220 单绿 HUD
+  PhoneScene.ts       # 手机控制台
+  bridgeStore.ts      # 桥接配对、连接、重连与状态
+  protocol.ts         # 桥接协议类型与解析
+  gestureDetector.ts  # 旋钮/输入手势
+  headGestures.ts     # IMU 点头/摇头识别与校准
+  speech.ts           # 语音能力与识别流程
+manifest.json         # 应用清单、场景与权限
+res/                  # 图标、字符串与资源
 ```
 
 ## 环境
@@ -39,7 +38,7 @@ ROrca/
 
 ## 构建
 
-在 `ROrca/` 目录执行：
+在仓库根目录执行：
 
 ```bash
 npm install
