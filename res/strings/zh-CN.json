@@ -1,0 +1,10 @@
+{
+  "app_name": "ROrca",
+  "contact_call": "呼叫",
+  "contact_message": "消息",
+  "contact_greeting": "让好想法，从这里开始。",
+  "contact_email_show": "查看邮箱",
+  "contact_email_hide": "收起邮箱",
+  "contact_say_hello": "打个招呼",
+  "contact_greeting_count": "你好！这是你的第 {count} 次互动。"
+}

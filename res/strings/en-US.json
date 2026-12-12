@@ -1,0 +1,10 @@
+{
+  "app_name": "ROrca",
+  "contact_call": "Call",
+  "contact_message": "Message",
+  "contact_greeting": "Good ideas start here.",
+  "contact_email_show": "Show email",
+  "contact_email_hide": "Hide email",
+  "contact_say_hello": "Say hello",
+  "contact_greeting_count": "Greetings sent: {count}"
+}
