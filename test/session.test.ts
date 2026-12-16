@@ -74,3 +74,23 @@ test('T03/T04/T06 replacing the target retires the first stream; late ready cann
   assert.equal(data.size,2)
   one();two()
 })
+
+test('T16 standby setting loads from store, updates observers, and persists',async()=>{
+  let saved:number|null=0
+  const writes:number[]=[]
+  const s=new OrcaSession({load:async()=>null,save:async()=>{},remove:async()=>{}},async()=>({} as any),host,{
+    load:async()=>saved,
+    save:async v=>{saved=v;writes.push(v)}
+  })
+  const seen:number[]=[]
+  const off=s.observe(()=>seen.push(s.standby))
+  await idle()
+  assert.equal(s.standby,0)
+  s.setStandby(15)
+  assert.equal(s.standby,15)
+  s.setStandby(60)
+  assert.equal(s.standby,60)
+  assert.deepEqual(writes,[15,60])
+  assert.equal(seen.at(-1),60)
+  off()
+})

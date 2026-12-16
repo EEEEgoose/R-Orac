@@ -40,17 +40,20 @@ export class SpeechCapture {
   private finishing=false
   private off:(()=>void)[]=[]
   private timer?:ReturnType<typeof setTimeout>
+  private wake?:()=>void
   private drain?:()=>Promise<number>
   private api:AudioCapture
   private rpc:()=>SpeechRpc | undefined
   private update:Update
   private maxMs:number
+  private retryMs:number
 
-  constructor(api:AudioCapture, rpc:()=>SpeechRpc | undefined, update:Update, maxMs=15000) {
+  constructor(api:AudioCapture, rpc:()=>SpeechRpc | undefined, update:Update, maxMs=15000, retryMs=300) {
     this.api=api
     this.rpc=rpc
     this.update=update
     this.maxMs=maxMs
+    this.retryMs=retryMs
   }
 
   async start() {
@@ -94,6 +97,8 @@ export class SpeechCapture {
         return this.fail('START_MISMATCH',step)
       }
 
+      let retried=false
+      let attempt=0
       let streamEpoch:number | undefined
       let lastSeq:number | undefined
       let frames=0
@@ -101,7 +106,8 @@ export class SpeechCapture {
       let uploaded=0
       let chunkError=''
       let queue=Promise.resolve()
-      const converter=new Pcm16(source.sampleRate,source.channels,bytes=>{
+      let currentSource=source
+      const makeConverter=(rate:number,channels:number)=>new Pcm16(rate,channels,bytes=>{
         const chunkSeq=seq++
         queue=queue.then(async()=>{
           if (epoch!==this.epoch || chunkError) return
@@ -115,52 +121,115 @@ export class SpeechCapture {
           this.fail(chunkError,'chunk')
         })
       })
+      let converter=makeConverter(source.sampleRate,source.channels)
 
-      const receive=(frame:AudioFrame)=>{
-        if (epoch!==this.epoch || !this.recording || frame.epoch!==streamEpoch) return
-        if (frame.sourceId!==source.sourceId || frame.channelId!==source.channelId) return
-        if (lastSeq!==undefined) {
-          if (frame.sequence<=lastSeq) return
-          if (frame.sequence>lastSeq+1) return this.fail('AUDIO_GAP','frame')
+      const retryZeroFrame=async()=>{
+        if (retried || frames>0 || epoch!==this.epoch || this.finishing) return false
+        retried=true
+        attempt++
+        clearTimeout(this.timer)
+        this.timer=undefined
+        this.recording=false
+        this.drain=undefined
+        this.update('starting')
+        if (this.streaming) {
+          this.streaming=false
+          await this.api.stopStream().catch(()=>{})
         }
-        lastSeq=frame.sequence
-        frames++
-        try { converter.write(frame.bytes) }
-        catch { this.fail('PCM_FORMAT','frame') }
-      }
-
-      const tag=source.channelId==='microphone.beam'?'beam':source.channelId.replace(/[^a-zA-Z0-9._-]/g,'').slice(0,12)||'mic'
-      this.off.push(this.api.onError(error=>{ if (epoch===this.epoch && !this.finishing) this.fail(reason(error,'AUDIO_ERROR'),`onError(${tag},${frames})`) }))
-      this.off.push(this.api.onSourceChanged(change=>{
-        if (epoch===this.epoch && !this.finishing && (change.stopped || change.lost?.length || change.dropped?.length)) {
-          this.fail('SOURCE_UNAVAILABLE','source')
+        this.unsubscribe()
+        if (epoch!==this.epoch) return true
+        if (this.retryMs>0) {
+          await new Promise<void>(resolve=>{
+            this.wake=resolve
+            this.timer=setTimeout(()=>{ this.wake=undefined; this.timer=undefined; resolve() },this.retryMs)
+          })
         }
-      }))
-      this.off.push(this.api.onData(receive))
+        if (epoch!==this.epoch) return true
+        step='sources'
+        const list=(await this.api.sources()).filter(s=>s.kind==='glasses' && s.provenance!=='simulator')
+        if (epoch!==this.epoch) return true
+        const nextSource=list.find(s=>s.channelId==='microphone.beam') ?? list[0]
+        if (!nextSource) { this.fail('SOURCE_UNAVAILABLE',step); return true }
+        if (!isPcm16(nextSource.format) || ![16000,48000].includes(nextSource.sampleRate) || ![1,2].includes(nextSource.channels)) {
+          this.fail('UNSUPPORTED_FORMAT',step); return true
+        }
+        currentSource=nextSource
+        converter=makeConverter(nextSource.sampleRate,nextSource.channels)
+        await openStream()
+        return true
+      }
 
-      step='stream'
-      const status=await this.api.startStream({
-        sources:[source],mode:'independent',onSourceLoss:'stopAll',delivery:'json'
-      })
-      if (epoch!==this.epoch) {
-        await this.api.stopStream().catch(()=>{})
-        return
+      const openStream=async()=>{
+        const myAttempt=++attempt
+        streamEpoch=undefined
+        lastSeq=undefined
+        const activeSource=currentSource
+        const receive=(frame:AudioFrame)=>{
+          if (epoch!==this.epoch || myAttempt!==attempt || !this.recording || frame.epoch!==streamEpoch) return
+          if (frame.sourceId!==activeSource.sourceId || frame.channelId!==activeSource.channelId) return
+          if (lastSeq!==undefined) {
+            if (frame.sequence<=lastSeq) return
+            if (frame.sequence>lastSeq+1) return this.fail('AUDIO_GAP','frame')
+          }
+          lastSeq=frame.sequence
+          frames++
+          try { converter.write(frame.bytes) }
+          catch { this.fail('PCM_FORMAT','frame') }
+        }
+        const tag=activeSource.channelId==='microphone.beam'?'beam':activeSource.channelId.replace(/[^a-zA-Z0-9._-]/g,'').slice(0,12)||'mic'
+        this.off.push(this.api.onError(error=>{
+          if (epoch!==this.epoch || myAttempt!==attempt || this.finishing) return
+          const code=reason(error,'AUDIO_ERROR')
+          if (code==='UNAVAILABLE' && frames===0 && !retried) {
+            void retryZeroFrame().catch(err=>{ if (epoch===this.epoch) this.fail(reason(err,'START_FAILED'),step) })
+            return
+          }
+          this.fail(code,`onError(${tag},${frames})`)
+        }))
+        this.off.push(this.api.onSourceChanged(change=>{
+          if (epoch===this.epoch && myAttempt===attempt && !this.finishing && (change.stopped || change.lost?.length || change.dropped?.length)) {
+            this.fail('SOURCE_UNAVAILABLE','source')
+          }
+        }))
+        this.off.push(this.api.onData(receive))
+
+        step='stream'
+        let status
+        try {
+          status=await this.api.startStream({
+            sources:[activeSource],mode:'independent',onSourceLoss:'stopAll',delivery:'json'
+          })
+        } catch (error) {
+          if (epoch!==this.epoch || myAttempt!==attempt) return
+          const code=reason(error,'START_FAILED')
+          if (code==='UNAVAILABLE' && frames===0 && !retried) {
+            await retryZeroFrame()
+            return
+          }
+          throw error
+        }
+        if (epoch!==this.epoch || myAttempt!==attempt) {
+          if (epoch!==this.epoch) await this.api.stopStream().catch(()=>{})
+          return
+        }
+        this.streaming=true
+        streamEpoch=status.epoch
+        if (!status.streaming || status.deliveryFailed || status.dropped.length ||
+            !status.active.some(s=>s.sourceId===activeSource.sourceId && s.channelId===activeSource.channelId)) {
+          return this.fail('SOURCE_UNAVAILABLE',step)
+        }
+        this.recording=true
+        this.drain=async()=>{
+          if (frames) converter.finish()
+          await queue
+          if (chunkError) throw Error(chunkError)
+          return uploaded
+        }
+        this.timer=setTimeout(()=>{ if (epoch===this.epoch) void this.finish() },this.maxMs)
+        this.update('recording')
       }
-      this.streaming=true
-      streamEpoch=status.epoch
-      if (!status.streaming || status.deliveryFailed || status.dropped.length ||
-          !status.active.some(s=>s.sourceId===source.sourceId && s.channelId===source.channelId)) {
-        return this.fail('SOURCE_UNAVAILABLE',step)
-      }
-      this.recording=true
-      this.drain=async()=>{
-        if (frames) converter.finish()
-        await queue
-        if (chunkError) throw Error(chunkError)
-        return uploaded
-      }
-      this.timer=setTimeout(()=>{ if (epoch===this.epoch) void this.finish() },this.maxMs)
-      this.update('recording')
+
+      await openStream()
     } catch (error) {
       if (epoch===this.epoch) this.fail(reason(error,'START_FAILED'),step)
     }
@@ -225,6 +294,8 @@ export class SpeechCapture {
     this.epoch++
     clearTimeout(this.timer)
     this.timer=undefined
+    this.wake?.()
+    this.wake=undefined
     this.unsubscribe()
     this.recording=false
     this.finishing=false

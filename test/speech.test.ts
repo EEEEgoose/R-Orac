@@ -19,7 +19,7 @@ function tone(hz:number,samples=960,channels=2) {
   return b
 }
 
-function fixture(maxMs=15000) {
+function fixture(maxMs=15000,retryMs=0) {
   const states:Array<[string,string|undefined,string|undefined]>=[]
   const off:string[]=[]
   const rpcCalls:Array<{method:string,args:any[]}>=[]
@@ -61,7 +61,7 @@ function fixture(maxMs=15000) {
       return {delivery:'json',deliveryFailed:false,streaming:false,mode:null,onSourceLoss:null,epoch:7,active:[],terminal:{reason:'applicationStopped',active:[]}}
     }
   }
-  const speech=new SpeechCapture(api,()=>activeRpc,(state,text,code)=>states.push([state,text,code]),maxMs)
+  const speech=new SpeechCapture(api,()=>activeRpc,(state,text,code)=>states.push([state,text,code]),maxMs,retryMs)
   const sendFrame=(sequence:number,samples=960,epoch=7,src=beam)=>
     onData({...src,epoch,sequence,sampleOffset:0,timestampMicros:0,bytes:Array.from(tone(1000,samples,src.channels))})
   return {
@@ -280,4 +280,53 @@ test('T17 cancellation during startStream or dictationFinish releases resources 
   await finishing
   assert.equal(duringFinish.states.some(([s])=>s==='final'),false)
   assert.equal(duringFinish.rpcCalls.filter(c=>c.method==='cancel').length,1)
+})
+
+test('T07 0-frame UNAVAILABLE retries once after backoff and succeeds, but never retries twice or after frames',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f1=fixture(15000,300)
+  let calls=0
+  const origStart=f1.api.startStream
+  f1.api.startStream=async(opts:any)=>{
+    if (++calls===1) throw {code:'UNAVAILABLE'}
+    return origStart(opts)
+  }
+  const starting=f1.speech.start()
+  await next();await next();await next()
+  assert.equal(f1.states.at(-1)?.[0],'starting')
+  t.mock.timers.tick(300)
+  await starting
+  assert.equal(f1.startCount,1)
+  assert.equal(f1.states.at(-1)?.[0],'recording')
+  f1.sendFrame(0)
+  await f1.speech.finish()
+  assert.deepEqual(f1.states.at(-1),['final','整段 123。',undefined])
+
+  const f2=fixture(15000,300)
+  await f2.speech.start()
+  f2.emitError({code:'UNAVAILABLE'})
+  await next();await next()
+  assert.equal(f2.states.at(-1)?.[0],'starting')
+  t.mock.timers.tick(300)
+  await next();await next();await next()
+  assert.equal(f2.states.at(-1)?.[0],'recording')
+  f2.emitError({code:'UNAVAILABLE'})
+  assert.deepEqual(f2.states.at(-1),['unavailable',undefined,'UNAVAILABLE'])
+
+  const f3=fixture(15000,300)
+  await f3.speech.start()
+  f3.sendFrame(0)
+  f3.emitError({code:'UNAVAILABLE'})
+  assert.deepEqual(f3.states.at(-1),['unavailable',undefined,'UNAVAILABLE'])
+  assert.equal(f3.startCount,1)
+
+  const f4=fixture(15000,300)
+  f4.api.startStream=async()=>{throw {code:'UNAVAILABLE'}}
+  const pending=f4.speech.start()
+  await next();await next();await next()
+  f4.speech.cancel()
+  t.mock.timers.tick(300)
+  await pending
+  assert.equal(f4.startCount,0)
+  assert.equal(f4.rpcCalls.filter(c=>c.method==='cancel').length,1)
 })

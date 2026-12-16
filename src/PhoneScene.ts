@@ -4,6 +4,7 @@ import {
   type UI, type Size, type ImageLoadTask, type State
 } from 'rapp'
 import { parseOffer, available, botDetails, type Bot } from './binding'
+import type { StandbySeconds } from './session'
 import { exchange, host } from './transport'
 import { orca } from './orca'
 
@@ -26,6 +27,8 @@ type Entry = {
 
 export class PhoneScene extends UIScene {
   private width = state(352)
+  private cardInner = state(320)
+  private optionWidth = state(74)
   private textWidth = state(218)
   private topSpace = state(130)
   private page = state('')
@@ -44,6 +47,10 @@ export class PhoneScene extends UIScene {
   private lastBots?: Bot[]
   private active = true
   private live = state('正在订阅…')
+  private standbyTip = state('30 秒无操作自动黑屏，录音与等待回复不打断')
+  private standbyBg: Record<StandbySeconds, State<number>> = {
+    15: state(0x222222), 30: state(accent), 60: state(0x222222), 0: state(0x222222)
+  }
   private client = orca.client
 
   protected override onCreate() {
@@ -63,6 +70,8 @@ export class PhoneScene extends UIScene {
 
   protected override onResize(size: Size) {
     this.width.set(size.width - 32)
+    this.cardInner.set(size.width - 64)
+    this.optionWidth.set(Math.floor((size.width - 88) / 4))
     this.textWidth.set(size.width - 168)
     this.topSpace.set(Math.max(24, Math.floor((size.height - 454) / 2)))
   }
@@ -138,9 +147,15 @@ export class PhoneScene extends UIScene {
     this.canConfirm.set(!this.busy.get() && this.client.bots.some(b=>b.id===id && available(b)))
   }
 
+  private applyStandby(seconds:StandbySeconds) {
+    this.standbyTip.set(seconds ? seconds+' 秒无操作自动黑屏，录音与等待回复不打断' : '打开直达主页、不自动黑屏，仍可手动收起')
+    for (const s of [15,30,60,0] as const) this.standbyBg[s].set(s===seconds ? accent : 0x222222)
+  }
+
   private sync() {
     if (!this.active) return
     const client=this.client
+    this.applyStandby(orca.standby)
     this.live.set(orca.home.ready ? '✓  已就绪' : orca.status)
     const recovering=client.phase==='reconnecting'
     this.busy.set(client.busy)
@@ -326,9 +341,26 @@ export class PhoneScene extends UIScene {
     ]).style({width:this.width})
   }
 
+  private standbyOption(seconds:StandbySeconds, label:string):UI {
+    return Button({label}).style({
+      width:this.optionWidth,height:40,borderRadius:20,fontSize:14,
+      background:this.standbyBg[seconds],textColor:white
+    }).onClick(()=>orca.setStandby(seconds))
+  }
+
   private management():UI {
     return Column({},[
-      this.computerCard(),Space(24),
+      this.computerCard(),Space(16),
+      Column({},[
+        Text({str:'镜上待机'}).style({fontSize:16,textColor:white}),Space(6),
+        Text({str:this.standbyTip}).style({width:this.cardInner,fontSize:13,textColor:muted}),Space(12),
+        Row({justify:'between'},[
+          this.standbyOption(15,'15 秒'),
+          this.standbyOption(30,'30 秒'),
+          this.standbyOption(60,'60 秒'),
+          this.standbyOption(0,'关闭')
+        ]).style({width:this.cardInner})
+      ]).style({width:this.width,background:0x141414,borderRadius:16,padding:16}),Space(20),
       this.action('断开连接',()=>this.client.disconnect(),'secondary'),Space(10),
       this.action('忘记配对',()=>this.open('forget'),'danger'),
       this.action('返回',()=>this.back(),'quiet')

@@ -41,6 +41,7 @@ export class GlassesScene extends UIScene {
     this.frames.set([this.dialog.frame])
     this.dialog.show(appContext.isSceneVisible('glasses'))
     this.container.registerSceneCleanup(orca.observe(()=>{
+      this.dialog.setStandby(orca.standby)
       this.dialog.sync(orca.client.bound?.name ?? '',orca.status)
     }))
     this.container.registerSceneCleanup(appContext.onSceneVisibilityChanged(change=>{
@@ -61,7 +62,10 @@ export class GlassesScene extends UIScene {
   }
 
   protected override onInputEvent(event:InputEvent) {
-    if (event instanceof KeyEvent && !event.repeat && this.dialog.frame.screen==='off') this.dialog.wake()
+    if (event instanceof KeyEvent && !event.repeat) {
+      if (this.dialog.frame.screen==='off') this.dialog.wake()
+      else this.dialog.activity()
+    }
   }
 
   private icon(name:SymbolName,size:number):UI {

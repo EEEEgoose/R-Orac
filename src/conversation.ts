@@ -1,5 +1,6 @@
 import type { AudioCapture } from 'rapp'
 import type { Home } from './home'
+import type { StandbySeconds } from './session'
 import { SpeechCapture, type VoiceState } from './speech.ts'
 
 export type Screen = 'off'|'home'|'voice'|'confirm'|'wait'|'read'|'notice'|'error'
@@ -57,6 +58,9 @@ export class Conversation {
   private reading?:{pages:string[],index:number}
   private notices=0
   private noticeTimer?:ReturnType<typeof setTimeout>
+  private idleTimer?:ReturnType<typeof setTimeout>
+  private standby:StandbySeconds=30
+  private manualOff=false
   private unread=false
   private visible=false
   private waiting=false
@@ -71,16 +75,54 @@ export class Conversation {
   show(visible:boolean) {
     this.visible=visible
     this.home.show(visible)
-    if (!visible) this.hide()
+    if (!visible) {
+      this.manualOff=false
+      this.hide()
+    } else if (this.standby===0 && this.frame.screen==='off') {
+      this.wake()
+    }
+  }
+
+  setStandby(seconds:StandbySeconds) {
+    if (this.standby===seconds) return
+    this.standby=seconds
+    if (seconds===0) {
+      this.manualOff=false
+      this.clearIdle()
+      if (this.visible && this.frame.screen==='off') this.wake()
+    } else {
+      this.scheduleIdle()
+    }
+  }
+
+  activity() {
+    if (this.visible && this.frame.screen!=='off') this.scheduleIdle()
+  }
+
+  private clearIdle() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer=undefined
+    }
+  }
+
+  private scheduleIdle() {
+    this.clearIdle()
+    if (!this.visible || !this.standby) return
+    if (['home','read','confirm','error'].includes(this.frame.screen)) {
+      this.idleTimer=setTimeout(()=>this.hide(),this.standby*1000)
+    }
   }
 
   private render(screen:Screen,title:string,detail:string,actions:Action[],number='') {
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
     this.frame={screen,title,detail,actions,number}
     this.draw(this.frame)
+    this.scheduleIdle()
   }
 
   private hide() {
+    this.clearIdle()
     this.speech.cancel()
     if (this.frame.screen==='confirm' || !this.visible) this.home.cancel()
     this.reading=undefined
@@ -109,7 +151,9 @@ export class Conversation {
     if (fresh) this.unread=true
     if (!this.visible) return
     if (screen==='off' || screen==='notice') {
-      if (fresh && h.ready && h.latest) {
+      if (screen==='off' && this.standby===0 && !this.manualOff) {
+        this.wake()
+      } else if (fresh && h.ready && h.latest) {
         this.render('notice',name,'有新回复，单击查看',['查看'])
         this.noticeTimer=setTimeout(()=>this.hide(),4000)
       }
@@ -120,6 +164,7 @@ export class Conversation {
 
   wake() {
     if (!this.visible || this.frame.screen!=='off') return
+    this.manualOff=false
     if (this.waiting && this.home.ready && this.home.delivery!=='answered') this.progress()
     else this.landing()
   }
@@ -200,7 +245,7 @@ export class Conversation {
     const screen=this.frame.screen
     if (!this.visible || !this.frame.actions.includes(action)) return
     switch(action) {
-      case '收起': this.hide(); break
+      case '收起': this.manualOff=true; this.hide(); break
       case '查看': case '最近回复': this.read(); break
       case '上一页': case '下一页':
         this.index+=action==='上一页'?-1:1
