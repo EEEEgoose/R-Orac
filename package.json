@@ -6,14 +6,24 @@
     "node": "^22.18.0 || >=24.11.0"
   },
   "scripts": {
-    "resources": "rapp resources",
-    "lint": "rapp lint",
+    "generate": "node prepare.mjs",
+    "precheck": "npm run generate",
     "check": "rapp check",
+    "prelint": "npm run generate",
+    "lint": "rapp lint",
+    "prebuild": "npm run generate",
     "build": "rapp build",
+    "predev": "npm run generate",
+    "dev": "rapp dev",
+    "test": "node --test test/*.test.ts",
+    "resources": "rapp resources",
+    "prebuild:release": "npm run generate",
     "build:release": "rapp build --mode release",
-    "dev": "rapp dev"
+    "preresources": "npm run generate"
   },
   "devDependencies": {
-    "@rayneo/rapp-pack": "latest"
+    "@noble/hashes": "1.8.0",
+    "@rayneo/rapp-pack": "1.0.0",
+    "esbuild": "0.28.2"
   }
 }

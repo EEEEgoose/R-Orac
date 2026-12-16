@@ -1,16 +1,15 @@
 {
   "package": "com.orca.rorca",
-  "version": "0.1.0+1",
+  "version": "0.3.0+6",
   "name": "@string/app_name",
   "scenes": {
     "glasses": "flexible",
     "phone": "flexible"
   },
   "lang": "system",
-  "icon": "res/app_icon.svg",
+  "icon": "res/entry.png",
   "permissions": [
     "camera",
-    "microphone",
-    "sensors"
+    "microphone"
   ]
 }

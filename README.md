@@ -1,72 +1,48 @@
-# R-orca
+# R-orca · M5
 
-R-orca 是雷鸟 RayNeo iO 智能眼镜的 Rapp 应用（应用 ID `com.orca.rorca`），配合手机 Host 和本机 Mac WSS 桥接使用。它把桌面 Orca 的 Agent 状态带到眼镜和手机上，让用户在离开电脑屏幕时仍能查看进展、审批和发送简短指令。
+RayNeo iO 的双端 Rapp 应用，包名 `com.orca.rorca`，版本 `0.3.0+6`。手机 Host 直接连接局域网内运行的 Orca，手机与眼镜共享当前助手的主会话订阅。眼镜通过 `audioCapture` 采集本地麦克风音频，经手机重采样为 16 kHz 单声道 PCM16LE，通过现有 Orca 加密连接交给配对 Mac 的本地听写模型转写，再在镜上逐页确认发送。手机仅用于连接和选择助手。
 
-> 本仓库只包含 R-orca 的 Rapp 应用源码。Mac 端桥接服务、设计文档和本地验证材料不在本仓库中，需要单独准备。
-
-## 功能
-
-- 眼镜端轻量状态提醒与活跃工作区巡检，默认黑屏，内容无变化不刷新
-- 通过眼镜旋钮完成快捷审批、预设回复和发送确认
-- 按需开启的头部 IMU 手势：点头确认，摇头取消
-- 手机端配对、连接状态诊断、完整回复阅读、自由文本输入和预设快捷词管理
-- 语音指令录入，终稿先确认再发送
-- 手机端完成眼镜手势开关与分步轴向校准
-
-## 目录
-
-```text
-src/
-  main.ts             # 场景入口
-  GlassesScene.ts     # 540×220 单绿 HUD
-  PhoneScene.ts       # 手机控制台
-  bridgeStore.ts      # 桥接配对、连接、重连与状态
-  protocol.ts         # 桥接协议类型与解析
-  gestureDetector.ts  # 旋钮/输入手势
-  headGestures.ts     # IMU 点头/摇头识别与校准
-  speech.ts           # 语音能力与识别流程
-manifest.json         # 应用清单、场景与权限
-res/                  # 图标、字符串与资源
-```
-
-## 环境
-
-- Node.js `22.18+` 或 `24.11+`
-- Rapp Pack `@rayneo/rapp-pack` `1.0.0`
-- 手机 Host + 雷鸟 RayNeo iO 眼镜
-- 本机 Orca 与兼容的 R-orca Mac 桥接服务（不在本仓库）
+**语音验证进度**　本版本（`0.3.0+6`, `8a7f99a71555`）已在物理 RayNeo iO 眼镜上完成「眼镜采音 → Mac 本地 Whisper 转写 → 镜上预览重说 → 确认发送 → 收到 Ray bot 回复」端到端真机验证；多页长稿确认、15 秒自动截断与待机页焦点方框优化待后续补齐。
 
 ## 构建
 
-在仓库根目录执行：
+使用 Node.js 22.18+ 或 24.11+ 和有权读取 `@rayneo/rapp-pack` 的 npm 环境。在含本文件的目录中运行。
 
-```bash
-npm install
+```sh
+npm ci
+npm test
 npm run check
 npm run lint
 npm run build
+npx --no-install rapp verify build/ROrca.rpk --json
 ```
 
-构建产物为 `build/ROrca.rpk`，使用本机开发签名。送审构建需要额外的发布签名配置，不在日常开发流程中执行。
+电脑有多个网卡或运行 Orca 的主机与构建机不同，请在上述构建命令前设置环境变量 `RORCA_HOST` 为 Orca 所在电脑的局域网 IPv4。默认使用本机首个有 IPv4 的 en 系列网卡。电脑地址变化后重新构建并推送。当前版本仅接受该地址的 Orca 局域网手机邀请。
 
-## 运行
+`prepare.mjs` 在检查、构建和启动开发服务前从 [清单模板](manifest.template.json) 生成本机 `manifest.json`，并将 [协议客户端](transport/client.ts) 打包到 `src/transport.js`。修改 `transport/` 时运行 `npm run generate`。生成的本机文件及开发包不纳入版本库。
 
-```bash
-npm run dev -- --port 17891
-```
+## 配对与使用
 
-然后在手机 DevTool 中扫描工程二维码并部署。应用首次使用需要通过桥接输出的 `rorca://pair?...` 邀请完成配对。配对地址和证书指纹保存在应用本地，认证令牌不写入源码或仓库。
+1. 启动电脑上的 Orca。开发部署时运行 `npm run dev -- --port 17891 --no-simulator`，手机 DevTool 在「工程热更新」扫描工程码。
+2. 打开手机 R-orca，点「扫码连接」，扫描 Orca 的局域网手机配对码。也可在「输入配对码」粘贴完整链接。官方手机码和 DevTool 工程码用途不同。
+3. 点选一个可用助手，核对选中标记后点「确认绑定」。主会话订阅就绪后，手机显示「已就绪」。未连接眼镜时手机可独立完成设置。
+4. 眼镜默认黑屏。旋转或单击唤醒，查看助手名称和状态。在助手主页选择「语音」开始录音，「说完了」结束。核对终稿后在末页选择「发送」，这会向所选助手的真实主会话提交消息。单击「收起」回到待机。手机「更换助手」支持取消，确认后镜上同步更新。
+5. 「连接管理」可主动断开并重新连接。忘记配对需二次确认，只清除本应用的身份和选择。在电脑 Orca 撤销设备授权后，手机会要求重新配对。
 
-## 权限
+## 眼镜交互
 
-`manifest.json` 当前声明：
+- 只允许真实眼镜麦克风拾音（优先 `microphone.beam`），不自动切换至手机。经 `audioCapture` 以 JSON 取得 48 kHz/16 kHz PCM16，在手机转为 16 kHz 单声道 PCM16LE 分块发给已配对 Mac 的 Orca 本地就绪听写模型（仅校验 `provider === 'local'` 且 `status === 'ready'`，不自动切云端）。
+- `DICTATION_DISABLED` / `LOCAL_MODEL_REQUIRED` / `MODEL_NOT_READY` 表示电脑 Orca 听写未开或未选好本地模型；`SOURCE_UNAVAILABLE` 表示当前无可用眼镜麦克风；`CHUNK_FAILED` / `AUDIO_GAP` / `TIMEOUT` 表示上传或转写中断。应用不保存原始录音或未确认草稿。
+- 识别完成只进入预览。单页可取消、重说、发送。长稿在末页才显示发送，左右旋转选择动作，单击执行。
+- 等待页区分提交中、已受理、失败与结果未明。回执丢失时仅按操作身份核对，禁止自动补发。无法确认时请在 Orca 里核对主会话。
+- 待机收到新完整回复时显示 4 秒提醒，单击可读。阅读期间新回复不会改动当前页。末页可追问，返回主页后可读最新回复。
+- 眼镜隐藏、断线或切换助手时放弃未提交的草稿。已经提交的操作不会因页面恢复而再次提交。
 
-- `camera`：扫描配对二维码
-- `microphone`：语音指令
-- `sensors`：眼镜 IMU 头部手势
+## 实现与验证
 
-应用只在实际使用对应功能时请求权限。
-
-## 状态
-
-当前为原型版本 `0.1.0+1`。眼镜端已通过真机部署、界面树读取和旋钮操作验证；手机端配对、全文阅读和预设回复已通过真机验证。语音识别、部分手势组合和长期稳定性仍在验证中。
+- [应用入口](src/main.ts) 分别启动两个 flexible 场景。[共享会话](src/session.ts) 在首个场景挂载时恢复一次，最后一个场景释放时才关闭连接。
+- [助手绑定](src/binding.ts) 核对宿主公钥、Bot ID 和 Home Chat。使用正式应用自己的存储键 `rorca.direct.v1`，忽略旧桥接和独立验证包的配对信息。
+- [主会话](src/home.ts) 按条目身份和版本合并文本。手机只显示连接与选择所需的信息。本版声明扫码和语音需要的相机、麦克风权限。
+- [手机场景](src/PhoneScene.ts) 使用 Orca 的内置形象、表情或上传头像。读取不到头像时显示名称首字。自定义服饰叠层尚未实现。
+- [眼镜场景](src/GlassesScene.ts) 使用 540×220 单绿 HUD。[对话流程](src/conversation.ts)控制分页和提醒，[语音模块](src/speech.ts)按会话处理自动结束与取消。
+- 上游协议代码和内置头像来自 [Orca v1.4.304](https://github.com/stablyai/orca/tree/v1.4.304)。真机联调使用 Orca 1.4.308、Rapp Pack 1.0.0。许可见 [Orca](transport/LICENSE.Orca) 和 [TweetNaCl](transport/LICENSE.TweetNaCl)。

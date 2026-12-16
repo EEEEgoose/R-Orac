@@ -1,77 +1,247 @@
-import { speechRecognition, type SpeechError, type SpeechSession } from "rapp";
+import type { AudioCapture, AudioFrame } from 'rapp'
+import type { SpeechRpc } from './binding'
+import { isPcm16, Pcm16 } from './audio.ts'
+
+export type VoiceState = 'starting' | 'recording' | 'processing' | 'unavailable' | 'empty' | 'final'
+type Update = (state:VoiceState,text?:string,code?:string,step?:string)=>void
+
+const KNOWN=/^(ORCA_OFFLINE|DICTATION_DISABLED|LOCAL_MODEL_REQUIRED|MODEL_NOT_READY|SOURCE_UNAVAILABLE|AUDIO_UNAVAILABLE|UNSUPPORTED_FORMAT|PERMISSION_DENIED|BUSY|AUDIO_GAP|CHUNK_FAILED|AUDIO_FAILED|AUDIO_ERROR|PCM_FORMAT|START_MISMATCH|FINISH_MISMATCH|START_FAILED|FINISH_FAILED|UNAVAILABLE|TIMEOUT)$/
+
+function reason(error:unknown,fallback:string) {
+  if (error instanceof Error && (error.message==='closed' || error.message==='auth')) return 'ORCA_OFFLINE'
+  const e=error as {data?:unknown,code?:unknown,message?:string}
+  let data=e?.data
+  if (typeof data==='string') {
+    try { data=JSON.parse(data) } catch { /* No structured code. */ }
+  }
+  const detail=data as {code?:unknown,message?:string} | undefined
+  const code=String(detail?.code ?? e?.code ?? '')
+  if (KNOWN.test(code)) return code
+  const text=[e?.message,detail?.message].filter(Boolean).join(' ')
+  if (/timeout|timed out|超时/i.test(text)) return 'TIMEOUT'
+  if (/permission|denied|权限/i.test(text)) return 'PERMISSION_DENIED'
+  if (/in use|busy|占用|繁忙/i.test(text)) return 'BUSY'
+  if (error instanceof TypeError) return 'TYPE_ERROR'
+  if (typeof e?.code==='number') return 'RPC_'+e.code
+  return fallback
+}
+
+function newId() {
+  const bytes=crypto.getRandomValues(new Uint8Array(8))
+  return 'rorca-'+Date.now()+'-'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
+}
 
 export class SpeechCapture {
-    private session?: string;
-    private epoch = 0;
-    private finishing = false;
-    private cleanups: (() => void)[] = [];
-    private status?: (message: string, ready: boolean) => void;
-    private result?: (text: string) => void;
+  private epoch=0
+  private client?:SpeechRpc
+  private dictationId=''
+  private streaming=false
+  private recording=false
+  private finishing=false
+  private off:(()=>void)[]=[]
+  private timer?:ReturnType<typeof setTimeout>
+  private drain?:()=>Promise<number>
+  private api:AudioCapture
+  private rpc:()=>SpeechRpc | undefined
+  private update:Update
+  private maxMs:number
 
-    async start(status: (message: string, ready: boolean) => void, result: (text: string) => void) {
-        this.cancel();
-        const epoch = this.epoch;
-        this.status = status;
-        this.result = result;
-        status("正在准备语音…", false);
-        try {
-            const caps = await speechRecognition.capabilities();
-            if (epoch !== this.epoch) return;
-            if (!caps.available) { status("语音未就绪，请用预设或手机", false); return; }
-            const early: (SpeechSession | SpeechError)[] = [];
-            const receive = (event: SpeechSession | SpeechError) => {
-                if (epoch !== this.epoch) return;
-                if (!this.session) { early.push(event); return; }
-                if (event.sessionId !== this.session) return;
-                if ("code" in event) {
-                    this.cancel();
-                    status(event.code === "ASR_UNCONFIGURED" ? "语音未就绪，请用预设或手机" : "没有听清，请重试", false);
-                } else if (event.state === "completed") void this.finish();
-                else if (event.state === "recognizing") status("正在处理…", false);
-                else if (event.state === "recording") status("正在听…", true);
-                else if (event.state === "cancelled") { this.cancel(); status("语音已取消", false); }
-            };
-            this.cleanups.push(
-                speechRecognition.onState(receive),
-                speechRecognition.onError(receive),
-            );
-            const session = await speechRecognition.start({ source: "default", language: "zh-CN" });
-            if (epoch !== this.epoch) {
-                await speechRecognition.cancel(session.sessionId);
-                return;
-            }
-            this.session = session.sessionId;
-            receive(session);
-            for (const event of early) receive(event);
-        } catch {
-            if (epoch === this.epoch) { this.cancel(); status("语音未能启动，请用预设或手机", false); }
+  constructor(api:AudioCapture, rpc:()=>SpeechRpc | undefined, update:Update, maxMs=15000) {
+    this.api=api
+    this.rpc=rpc
+    this.update=update
+    this.maxMs=maxMs
+  }
+
+  async start() {
+    this.cancel()
+    const epoch=this.epoch
+    let step='rpc'
+    this.update('starting')
+    try {
+      const client=this.rpc()
+      if (!client) return this.fail('ORCA_OFFLINE',step)
+      step='caps'
+      const caps=await this.api.capabilities()
+      if (epoch!==this.epoch) return
+      if (!caps.available) return this.fail('AUDIO_UNAVAILABLE',step)
+      step='sources'
+      const inputs=(await this.api.sources()).filter(s=>s.kind==='glasses' && s.provenance!=='simulator')
+      if (epoch!==this.epoch) return
+      const source=inputs.find(s=>s.channelId==='microphone.beam') ?? inputs[0]
+      if (!source) return this.fail('SOURCE_UNAVAILABLE',step)
+      if (!isPcm16(source.format) || ![16000,48000].includes(source.sampleRate) || ![1,2].includes(source.channels)) {
+        return this.fail('UNSUPPORTED_FORMAT',step)
+      }
+      step='models'
+      const info=await client.speechModels()
+      if (epoch!==this.epoch) return
+      if (!info.enabled) return this.fail('DICTATION_DISABLED',step)
+      const model=info.models.find(m=>m.id===info.selectedModelId)
+      if (!model || model.provider!=='local') return this.fail('LOCAL_MODEL_REQUIRED',step)
+      if (model.status!=='ready') return this.fail('MODEL_NOT_READY',step)
+
+      step='dstart'
+      const dictationId=newId()
+      this.client=client
+      this.dictationId=dictationId
+      const started=await client.dictationStart(dictationId,model.id)
+      if (epoch!==this.epoch) {
+        void client.dictationCancel(dictationId).catch(()=>{})
+        return
+      }
+      if (started.dictationId!==dictationId || started.modelId!==model.id) {
+        return this.fail('START_MISMATCH',step)
+      }
+
+      let streamEpoch:number | undefined
+      let lastSeq:number | undefined
+      let frames=0
+      let seq=0
+      let uploaded=0
+      let chunkError=''
+      let queue=Promise.resolve()
+      const converter=new Pcm16(source.sampleRate,source.channels,bytes=>{
+        const chunkSeq=seq++
+        queue=queue.then(async()=>{
+          if (epoch!==this.epoch || chunkError) return
+          const res=await client.dictationChunk(dictationId,chunkSeq,Buffer.from(bytes).toString('base64'))
+          if (epoch!==this.epoch) return
+          if (res.dictationId!==dictationId || res.audioLimitReached) throw Error('CHUNK_FAILED')
+          uploaded+=bytes.length
+        }).catch(error=>{
+          if (epoch!==this.epoch || chunkError) return
+          chunkError=reason(error,'CHUNK_FAILED')
+          this.fail(chunkError,'chunk')
+        })
+      })
+
+      const receive=(frame:AudioFrame)=>{
+        if (epoch!==this.epoch || !this.recording || frame.epoch!==streamEpoch) return
+        if (frame.sourceId!==source.sourceId || frame.channelId!==source.channelId) return
+        if (lastSeq!==undefined) {
+          if (frame.sequence<=lastSeq) return
+          if (frame.sequence>lastSeq+1) return this.fail('AUDIO_GAP','frame')
         }
-    }
+        lastSeq=frame.sequence
+        frames++
+        try { converter.write(frame.bytes) }
+        catch { this.fail('PCM_FORMAT','frame') }
+      }
 
-    async finish() {
-        const session = this.session;
-        const epoch = this.epoch;
-        if (!session || this.finishing) return;
-        this.finishing = true;
-        this.status?.("正在处理…", false);
-        try {
-            const { text } = await speechRecognition.finish(session);
-            if (epoch !== this.epoch) return;
-            this.status?.("已完成", false);
-            if (text.trim()) this.result?.(text.trim());
-            else this.status?.("没有听清，请重试", false);
-        } catch {
-            if (epoch === this.epoch) this.status?.("没有听清，请重试", false);
-        } finally {
-            if (epoch === this.epoch) this.cancel();
+      const tag=source.channelId==='microphone.beam'?'beam':source.channelId.replace(/[^a-zA-Z0-9._-]/g,'').slice(0,12)||'mic'
+      this.off.push(this.api.onError(error=>{ if (epoch===this.epoch && !this.finishing) this.fail(reason(error,'AUDIO_ERROR'),`onError(${tag},${frames})`) }))
+      this.off.push(this.api.onSourceChanged(change=>{
+        if (epoch===this.epoch && !this.finishing && (change.stopped || change.lost?.length || change.dropped?.length)) {
+          this.fail('SOURCE_UNAVAILABLE','source')
         }
-    }
+      }))
+      this.off.push(this.api.onData(receive))
 
-    cancel() {
-        this.epoch++;
-        for (const cleanup of this.cleanups.splice(0)) cleanup();
-        if (this.session) void speechRecognition.cancel(this.session).catch(() => {});
-        this.session = undefined;
-        this.finishing = false;
+      step='stream'
+      const status=await this.api.startStream({
+        sources:[source],mode:'independent',onSourceLoss:'stopAll',delivery:'json'
+      })
+      if (epoch!==this.epoch) {
+        await this.api.stopStream().catch(()=>{})
+        return
+      }
+      this.streaming=true
+      streamEpoch=status.epoch
+      if (!status.streaming || status.deliveryFailed || status.dropped.length ||
+          !status.active.some(s=>s.sourceId===source.sourceId && s.channelId===source.channelId)) {
+        return this.fail('SOURCE_UNAVAILABLE',step)
+      }
+      this.recording=true
+      this.drain=async()=>{
+        if (frames) converter.finish()
+        await queue
+        if (chunkError) throw Error(chunkError)
+        return uploaded
+      }
+      this.timer=setTimeout(()=>{ if (epoch===this.epoch) void this.finish() },this.maxMs)
+      this.update('recording')
+    } catch (error) {
+      if (epoch===this.epoch) this.fail(reason(error,'START_FAILED'),step)
     }
+  }
+
+  async finish() {
+    if (!this.recording || this.finishing || !this.client || !this.dictationId || !this.drain) return
+    const epoch=this.epoch
+    const client=this.client
+    const dictationId=this.dictationId
+    const drain=this.drain
+    let step='stop'
+    this.finishing=true
+    this.recording=false
+    clearTimeout(this.timer)
+    this.timer=undefined
+    this.update('processing')
+    try {
+      if (this.streaming) {
+        this.streaming=false
+        const end=await this.api.stopStream()
+        this.unsubscribe()
+        if (epoch!==this.epoch) return
+        if (end?.deliveryFailed) return this.fail('AUDIO_FAILED',step)
+      } else {
+        this.unsubscribe()
+      }
+      step='drain'
+      const bytes=await drain()
+      if (epoch!==this.epoch) return
+      if (!bytes) {
+        this.cancel()
+        this.update('empty')
+        return
+      }
+      step='finish'
+      const result=await client.dictationFinish(dictationId)
+      if (epoch!==this.epoch) return
+      if (result.dictationId!==dictationId) return this.fail('FINISH_MISMATCH',step)
+      this.dictationId=''
+      this.client=undefined
+      this.finishing=false
+      this.drain=undefined
+      const text=result.text.trim()
+      if (text) this.update('final',text)
+      else this.update('empty')
+    } catch (error) {
+      if (epoch===this.epoch) this.fail(reason(error,'FINISH_FAILED'),step)
+    }
+  }
+
+  private unsubscribe() {
+    for (const off of this.off.splice(0)) off()
+  }
+
+  private fail(code:string,step?:string) {
+    this.cancel()
+    this.update('unavailable',undefined,code,step)
+  }
+
+  cancel() {
+    this.epoch++
+    clearTimeout(this.timer)
+    this.timer=undefined
+    this.unsubscribe()
+    this.recording=false
+    this.finishing=false
+    this.drain=undefined
+    if (this.streaming) {
+      this.streaming=false
+      void this.api.stopStream().catch(()=>{})
+    }
+    if (this.client && this.dictationId) {
+      const client=this.client
+      const id=this.dictationId
+      this.client=undefined
+      this.dictationId=''
+      void client.dictationCancel(id).catch(()=>{})
+    } else {
+      this.client=undefined
+      this.dictationId=''
+    }
+  }
 }
