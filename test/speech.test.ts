@@ -226,25 +226,49 @@ test('T07 empty capture or blank transcript cancels cleanly without becoming a d
   assert.deepEqual(blank.states.at(-1),['empty',undefined,undefined])
 })
 
-test('T07 chunk error, audio gap, source loss and timeout abort without finish or raw error leaks',async()=>{
+test('T07 BLE frame gaps continue cleanly, mid-stream loss salvages uploaded speech, and chunk errors retry once before failing',async()=>{
   const gap=fixture()
   await gap.speech.start()
   gap.sendFrame(0);gap.sendFrame(2)
-  assert.equal(gap.stopCount,1)
-  assert.equal(gap.rpcCalls.at(-1)?.method,'cancel')
-  assert.deepEqual(gap.states.at(-1),['unavailable',undefined,'AUDIO_GAP'])
+  assert.equal(gap.stopCount,0)
+  assert.equal(gap.states.at(-1)?.[0],'recording')
+  await gap.speech.finish()
+  assert.deepEqual(gap.states.at(-1),['final','整段 123。',undefined])
 
-  const lost=fixture()
-  await lost.speech.start()
-  lost.emitChange({epoch:7,active:[],stopped:true})
-  assert.equal(lost.stopCount,1)
-  assert.deepEqual(lost.states.at(-1),['unavailable',undefined,'SOURCE_UNAVAILABLE'])
+  const lostEarly=fixture()
+  await lostEarly.speech.start()
+  lostEarly.emitChange({epoch:7,active:[],stopped:true})
+  assert.equal(lostEarly.stopCount,1)
+  assert.deepEqual(lostEarly.states.at(-1),['unavailable',undefined,'SOURCE_UNAVAILABLE'])
+
+  const lostMid=fixture()
+  await lostMid.speech.start()
+  for (let i=0;i<15;i++) lostMid.sendFrame(i)
+  await next()
+  lostMid.emitChange({epoch:7,active:[],stopped:true})
+  await next();await next();await next()
+  assert.equal(lostMid.stopCount,1)
+  assert.equal(lostMid.rpcCalls.filter(c=>c.method==='finish').length,1)
+  assert.deepEqual(lostMid.states.at(-1),['final','整段 123。',undefined])
+
+  const chunkRetry=fixture()
+  let firstFail=true
+  const origChunk=chunkRetry.rpc.dictationChunk
+  chunkRetry.rpc.dictationChunk=async(id,seq,b64)=>{
+    if (firstFail) { firstFail=false; throw Error('transient') }
+    return origChunk(id,seq,b64)
+  }
+  await chunkRetry.speech.start()
+  for (let i=0;i<15;i++) chunkRetry.sendFrame(i)
+  await next();await next()
+  await chunkRetry.speech.finish()
+  assert.deepEqual(chunkRetry.states.at(-1),['final','整段 123。',undefined])
 
   const chunkFail=fixture()
   chunkFail.rpc.dictationChunk=async()=>{throw {data:{code:'UNAVAILABLE'},message:'sensitive payload'}}
   await chunkFail.speech.start()
   for(let i=0;i<15;i++) chunkFail.sendFrame(i)
-  await next();await next()
+  await next();await next();await next()
   assert.deepEqual(chunkFail.states.at(-1),['unavailable',undefined,'UNAVAILABLE'])
   assert.equal(JSON.stringify(chunkFail.states).includes('sensitive'),false)
   assert.equal(chunkFail.rpcCalls.filter(c=>c.method==='finish').length,0)
@@ -324,7 +348,8 @@ test('T07 startup UNAVAILABLE before first uploaded chunk retries once after bac
   for (let i=0;i<15;i++) f3.sendFrame(i)
   await next()
   f3.emitError({code:'UNAVAILABLE'})
-  assert.deepEqual(f3.states.at(-1),['unavailable',undefined,'UNAVAILABLE'])
+  await next();await next();await next()
+  assert.deepEqual(f3.states.at(-1),['final','整段 123。',undefined])
   assert.equal(f3.startCount,1)
 
   const f4=fixture(15000,300)

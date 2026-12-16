@@ -5,15 +5,15 @@ import { SpeechCapture, type VoiceState } from './speech.ts'
 
 export type Screen = 'off'|'home'|'voice'|'confirm'|'wait'|'read'|'notice'|'error'
 export type Action = '语音'|'最近回复'|'收起'|'说完了'|'取消'|'重试'|'返回'|'重说'|'发送'|'上一页'|'下一页'|'追问'|'查看'|'核对'
-export type Frame = {screen:Screen,title:string,detail:string,number:string,actions:Action[]}
+export type Frame = {screen:Screen,title:string,detail:string,number:string,actions:Action[],selected:number}
 
-export function paginate(text:string, width:(c:string)=>number) {
+export function paginate(text:string, width:(c:string)=>number, linesPerPage=5, maxWidth=488) {
   const lines:string[]=[]
   let line='', used=0
   for (const ch of text.replace(/\r\n?/g,'\n')) {
     if (ch==='\n') { lines.push(line); line=''; used=0; continue }
     const size=width(ch)
-    if (line && used+size>480) {
+    if (line && used+size>maxWidth) {
       lines.push(line)
       line=''
       used=0
@@ -23,7 +23,7 @@ export function paginate(text:string, width:(c:string)=>number) {
   }
   lines.push(line)
   const pages:string[]=[]
-  for (let i=0;i<lines.length;i+=3) pages.push(lines.slice(i,i+3).join('\n'))
+  for (let i=0;i<lines.length;i+=linesPerPage) pages.push(lines.slice(i,i+linesPerPage).join('\n'))
   return pages
 }
 
@@ -32,6 +32,23 @@ export function actionsFor(confirm:boolean, index:number, count:number):Action[]
   const last=index===count-1
   if (confirm) return count===1 ? ['取消','重说','发送'] : ['取消',...back,last?'发送':'下一页']
   return [...back,last?'追问':'下一页','返回']
+}
+
+export function defaultSelected(screen:Screen, actions:Action[]) {
+  if (!actions.length) return 0
+  if (screen==='confirm') {
+    const pick=actions.indexOf('发送')
+    if (pick>=0) return pick
+    const next=actions.indexOf('下一页')
+    if (next>=0) return next
+  }
+  if (screen==='read') {
+    const next=actions.indexOf('下一页')
+    if (next>=0) return next
+    const back=actions.indexOf('返回')
+    if (back>=0) return back
+  }
+  return 0
 }
 
 const voiceTitle={
@@ -45,7 +62,7 @@ const receipt={
 }
 
 export class Conversation {
-  frame:Frame={screen:'off',title:'',detail:'',number:'',actions:[]}
+  frame:Frame={screen:'off',title:'',detail:'',number:'',actions:[],selected:0}
   private target=''
   private name=''
   private status=''
@@ -99,6 +116,23 @@ export class Conversation {
     if (this.visible && this.frame.screen!=='off') this.scheduleIdle()
   }
 
+  move(delta:-1|1) {
+    const count=this.frame.actions.length
+    if (!this.visible || this.frame.screen==='off' || !count) return
+    const selected=(this.frame.selected+delta+count)%count
+    if (selected!==this.frame.selected) {
+      this.frame={...this.frame,selected}
+      this.draw(this.frame)
+    }
+    this.activity()
+  }
+
+  confirm() {
+    if (!this.visible || this.frame.screen==='off') return
+    const action=this.frame.actions[this.frame.selected]
+    if (action) this.act(action)
+  }
+
   private clearIdle() {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer)
@@ -116,7 +150,11 @@ export class Conversation {
 
   private render(screen:Screen,title:string,detail:string,actions:Action[],number='') {
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
-    this.frame={screen,title,detail,actions,number}
+    const keep=this.frame.screen===screen && this.frame.number===number &&
+      this.frame.actions.length===actions.length &&
+      this.frame.actions.every((a,i)=>a===actions[i])
+    const selected=keep && this.frame.selected<actions.length ? this.frame.selected : defaultSelected(screen,actions)
+    this.frame={screen,title,detail,actions,number,selected}
     this.draw(this.frame)
     this.scheduleIdle()
   }

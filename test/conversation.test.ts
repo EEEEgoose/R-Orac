@@ -8,7 +8,7 @@ const bot={id:'a',chatSessionId:'chat'}
 const cursor={epoch:'e',sequence:0}
 const page={sessionId:'chat',liveCursor:cursor,items:[],submissions:[],removedItemIds:[],fence:3}
 const width=ch=>ch==='A'?10:20
-const long='第一段 🐋\n'+'中A'.repeat(140)+'最后一行。'
+const long='第一段 🐋\n'+'中A'.repeat(240)+'最后一行。'
 
 function fixture() {
   let dialog,receive,seq=0,onData,onError,onChange
@@ -64,10 +64,11 @@ test('T08 mixed width pages keep all graphemes, punctuation and blank lines',()=
   const text='a\n\nb\n'+long
   const pages=paginate(text,width)
   assert.equal(pages.join('').replaceAll('\n',''),text.replaceAll('\n',''))
-  assert.equal(pages[0],'a\n\nb')
+  assert.ok(pages[0].startsWith('a\n\nb\n第一段 🐋\n'))
+  assert.equal(pages[0].split('\n').length,5)
   for(const p of pages) {
-    assert.ok(p.split('\n').length<=3)
-    for(const line of p.split('\n')) assert.ok(Array.from(line).reduce((w,ch)=>w+width(ch),0)<=480)
+    assert.ok(p.split('\n').length<=5)
+    for(const line of p.split('\n')) assert.ok(Array.from(line).reduce((w,ch)=>w+width(ch),0)<=488)
   }
   for(const n of [1,2,4,131]) for(let i=0;i<n;i++) {
     const actions=actionsFor(true,i,n)
@@ -156,10 +157,9 @@ test('T07 glasses audioCapture + Orca local dictation keeps recording controls a
   await next();await next()
   assert.equal(d.frame.title,'眼镜正在听…')
   assert.deepEqual(d.frame.actions,['说完了','取消'])
-  for (let i=0;i<15;i++) speak(i)
-  emitError({code:'UNAVAILABLE',message:'capture failed'})
-  assert.equal(d.frame.detail,'onError(beam,15) · UNAVAILABLE')
-  assert.equal(d.frame.title,'采集服务暂不可用')
+  emitError({code:'AUDIO_ERROR',message:'capture failed'})
+  assert.equal(d.frame.detail,'onError(beam,0) · AUDIO_ERROR')
+  assert.equal(d.frame.title,'音频采集失败')
   assert.deepEqual(d.frame.actions,['重试','返回'])
   assert.equal(sent.length,0)
 
@@ -170,6 +170,47 @@ test('T07 glasses audioCapture + Orca local dictation keeps recording controls a
   assert.equal(d.frame.detail,'models · DICTATION_DISABLED')
   assert.deepEqual(d.frame.actions,['重试','返回'])
   d.act('返回')
+  assert.equal(d.frame.screen,'home')
+  d.show(false)
+})
+
+test('T08/T09 default selected actions, direct confirm, continuous wrap-around, and sync focus retention',async()=>{
+  const {dialog:d,reply,sent,speak}=fixture()
+  d.confirm()
+  assert.equal(d.frame.screen,'off')
+  d.wake()
+  assert.equal(d.frame.screen,'home')
+  assert.equal(d.frame.actions[d.frame.selected],'语音')
+
+  d.move(-1)
+  assert.equal(d.frame.actions[d.frame.selected],'收起')
+  d.sync('Ray bot','已就绪')
+  assert.equal(d.frame.actions[d.frame.selected],'收起')
+  d.move(1)
+  assert.equal(d.frame.actions[d.frame.selected],'语音')
+
+  d.confirm();await next();await next()
+  assert.equal(d.frame.screen,'voice')
+  assert.equal(d.frame.actions[d.frame.selected],'说完了')
+  speak(0)
+  d.confirm();await next();await next();await next()
+  assert.equal(d.frame.screen,'confirm')
+  assert.equal(d.frame.actions[d.frame.selected],'下一页')
+  while (d.frame.actions.includes('下一页')) {
+    assert.equal(d.frame.actions[d.frame.selected],'下一页')
+    d.confirm()
+  }
+  assert.equal(d.frame.actions[d.frame.selected],'发送')
+  d.move(1)
+  assert.equal(d.frame.actions[d.frame.selected],'取消')
+  d.move(-1)
+  assert.equal(d.frame.actions[d.frame.selected],'发送')
+  d.confirm();await next()
+  assert.equal(sent.length,1)
+  reply('短回复','user')
+  assert.equal(d.frame.screen,'read')
+  assert.equal(d.frame.actions[d.frame.selected],'返回')
+  d.confirm()
   assert.equal(d.frame.screen,'home')
   d.show(false)
 })

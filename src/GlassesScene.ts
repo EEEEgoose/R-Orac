@@ -1,4 +1,4 @@
-import { appContext, audioCapture, Button, Color, Column, DrawFrameCanvas, ForEach, Image, imageLoader,
+import { appContext, audioCapture, Color, Column, DrawFrameCanvas, ForEach, Image, imageLoader,
   KeyEvent, Row, Space, Text, UIScene, state,
   type DesignTokenOverrides, type InputEvent, type UI } from 'rapp'
 import { Conversation, type Action, type Frame } from './conversation'
@@ -62,10 +62,14 @@ export class GlassesScene extends UIScene {
   }
 
   protected override onInputEvent(event:InputEvent) {
-    if (event instanceof KeyEvent && !event.repeat) {
-      if (this.dialog.frame.screen==='off') this.dialog.wake()
-      else this.dialog.activity()
+    if (!(event instanceof KeyEvent) || event.repeat) return
+    if (this.dialog.frame.screen==='off') {
+      if (event.code===37 || event.code===39 || event.code===13) this.dialog.wake()
+      return
     }
+    if (event.code===37) this.dialog.move(-1)
+    else if (event.code===39) this.dialog.move(1)
+    else if (event.code===13) this.dialog.confirm()
   }
 
   private icon(name:SymbolName,size:number):UI {
@@ -77,13 +81,13 @@ export class GlassesScene extends UIScene {
     if (f.screen==='read' || f.screen==='confirm') {
       return Column({},[
         Row({align:'center'},[
-          this.icon(f.screen==='read'?'message':'mic',24),Space(10),
-          Text({str:short(f.title,15),maxLines:1}).style({width:350,fontSize:22,textColor:green}),
-          Text({str:f.number,gravity:'center',maxLines:1}).style({width:112,fontSize:18,textColor:dim})
-        ]).style({height:38}),
-        Space(10),
-        Text({str:f.detail,maxLines:3}).style({width:500,height:92,fontSize:18,textColor:green})
-      ]).style({width:500,height:148})
+          this.icon(f.screen==='read'?'message':'mic',20),Space(8),
+          Text({str:short(f.title,18),maxLines:1}).style({width:368,fontSize:18,textColor:dim}),
+          Text({str:f.number,gravity:'centerEnd',maxLines:1}).style({width:112,fontSize:18,textColor:dim})
+        ]).style({width:508,height:26}),
+        Space(4),
+        Text({str:f.detail,maxLines:5}).style({width:508,height:130,fontSize:18,textColor:green})
+      ]).style({width:508,height:160})
     }
     if (f.screen==='voice') {
       return Column({align:'center',justify:'center'},[
@@ -91,7 +95,7 @@ export class GlassesScene extends UIScene {
         Space(10),
         Text({str:f.title}).style({fontSize:26,textColor:green}),
         f.detail ? Text({str:f.detail}).style({fontSize:18,textColor:dim}) : null
-      ]).style({width:500,height:148})
+      ]).style({width:508,height:160})
     }
     const home=f.screen==='home'
     const accepted=f.screen==='wait' && f.title.startsWith('已提交')
@@ -104,12 +108,14 @@ export class GlassesScene extends UIScene {
         Space(6),
         Text({str:short(f.detail,19),maxLines:1}).style({textColor:dim,fontSize:18})
       ])
-    ]).style({width:500,height:148})
+    ]).style({width:508,height:160})
   }
 
-  private button(f:Frame,action:Action):UI {
-    return Button({label:action}).style({width:154,height:44,borderRadius:22,textColor:green,
-      fontSize:18,focusable:true,background:{normal:black,focused:focus}})
+  private button(f:Frame,index:number):UI {
+    const action=f.actions[index]
+    const active=index===f.selected
+    return Text({str:action,gravity:'center',maxLines:1}).style({width:160,height:40,borderRadius:20,
+      textColor:green,fontSize:18,background:active?focus:black})
       .onClick(()=>{if (this.dialog.frame===f) this.dialog.act(action)})
   }
 
@@ -120,16 +126,17 @@ export class GlassesScene extends UIScene {
       Row({align:'center'},[this.icon('message',28),Space(12),
         Text({str:short(f.title,18)}).style({fontSize:18,textColor:green})]),
       Space(4),Text({str:f.detail}).style({fontSize:18,textColor:green})
-    ]).style({width:500,height:200,focusable:true}).onClick(()=>this.dialog.act('查看'))
+    ]).style({width:508,height:204}).onClick(()=>this.dialog.act('查看'))
     return Column({align:'center'},[
       this.content(f),
+      Space(4),
       Row({align:'center',justify:'center'},[
-        this.button(f,f.actions[0]),
+        this.button(f,0),
         f.actions.length>1 ? Space(14) : null,
-        f.actions.length>1 ? this.button(f,f.actions[1]) : null,
+        f.actions.length>1 ? this.button(f,1) : null,
         f.actions.length>2 ? Space(14) : null,
-        f.actions.length>2 ? this.button(f,f.actions[2]) : null
-      ]).style({width:500,height:52})
+        f.actions.length>2 ? this.button(f,2) : null
+      ]).style({width:508,height:40})
     ]).style({width:508,height:204})
   }
 
