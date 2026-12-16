@@ -19,7 +19,7 @@ function tone(hz:number,samples=960,channels=2) {
   return b
 }
 
-function fixture(maxMs=15000,retryMs=0) {
+function fixture(maxMs=300000,retryMs=0) {
   const states:Array<[string,string|undefined,string|undefined]>=[]
   const off:string[]=[]
   const rpcCalls:Array<{method:string,args:any[]}>=[]
@@ -191,15 +191,19 @@ test('T07 manual finish releases mic before waiting for finish, drains tail once
   assert.deepEqual(f.states.at(-1),['final','整段 123。',undefined])
 })
 
-test('T07 automatic cutoff stops mic before dictationFinish and delivers trimmed text',async t=>{
+test('T07 default recording continues past 15s/60s until manual finish and auto-stops at 5-minute safety cap',async t=>{
   t.mock.timers.enable({apis:['setTimeout']})
-  const f=fixture(15000)
+  const f=fixture()
   let stoppedAtFinish=false
   const origFinish=f.rpc.dictationFinish
   f.rpc.dictationFinish=async id=>{stoppedAtFinish=f.stopCount===1;return origFinish(id)}
   await f.speech.start()
   f.sendFrame(0)
-  t.mock.timers.tick(15000)
+  t.mock.timers.tick(60000)
+  await next()
+  assert.equal(f.states.at(-1)?.[0],'recording')
+  assert.equal(f.rpcCalls.filter(c=>c.method==='finish').length,0)
+  t.mock.timers.tick(240000)
   await next();await next();await next()
   assert.equal(stoppedAtFinish,true)
   assert.equal(f.rpcCalls.filter(c=>c.method==='finish').length,1)

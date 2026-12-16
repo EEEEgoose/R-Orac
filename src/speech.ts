@@ -48,7 +48,7 @@ export class SpeechCapture {
   private maxMs:number
   private retryMs:number
 
-  constructor(api:AudioCapture, rpc:()=>SpeechRpc | undefined, update:Update, maxMs=15000, retryMs=300) {
+  constructor(api:AudioCapture, rpc:()=>SpeechRpc | undefined, update:Update, maxMs=300000, retryMs=300) {
     this.api=api
     this.rpc=rpc
     this.update=update
@@ -226,7 +226,7 @@ export class SpeechCapture {
           if (chunkError) throw Error(chunkError)
           return uploaded
         }
-        this.timer=setTimeout(()=>{ if (epoch===this.epoch) void this.finish() },this.maxMs)
+        if (this.maxMs>0) this.timer=setTimeout(()=>{ if (epoch===this.epoch) void this.finish() },this.maxMs)
         this.update('recording')
       }
 
