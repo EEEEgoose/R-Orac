@@ -123,14 +123,15 @@ export class SpeechCapture {
       })
       let converter=makeConverter(source.sampleRate,source.channels)
 
-      const retryZeroFrame=async()=>{
-        if (retried || frames>0 || epoch!==this.epoch || this.finishing) return false
+      const retryStartup=async()=>{
+        if (retried || seq>0 || epoch!==this.epoch || this.finishing) return false
         retried=true
         attempt++
         clearTimeout(this.timer)
         this.timer=undefined
         this.recording=false
         this.drain=undefined
+        frames=0
         this.update('starting')
         if (this.streaming) {
           this.streaming=false
@@ -180,8 +181,8 @@ export class SpeechCapture {
         this.off.push(this.api.onError(error=>{
           if (epoch!==this.epoch || myAttempt!==attempt || this.finishing) return
           const code=reason(error,'AUDIO_ERROR')
-          if (code==='UNAVAILABLE' && frames===0 && !retried) {
-            void retryZeroFrame().catch(err=>{ if (epoch===this.epoch) this.fail(reason(err,'START_FAILED'),step) })
+          if (code==='UNAVAILABLE' && seq===0 && !retried) {
+            void retryStartup().catch(err=>{ if (epoch===this.epoch) this.fail(reason(err,'START_FAILED'),step) })
             return
           }
           this.fail(code,`onError(${tag},${frames})`)
@@ -202,8 +203,8 @@ export class SpeechCapture {
         } catch (error) {
           if (epoch!==this.epoch || myAttempt!==attempt) return
           const code=reason(error,'START_FAILED')
-          if (code==='UNAVAILABLE' && frames===0 && !retried) {
-            await retryZeroFrame()
+          if (code==='UNAVAILABLE' && seq===0 && !retried) {
+            await retryStartup()
             return
           }
           throw error

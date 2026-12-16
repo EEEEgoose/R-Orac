@@ -282,7 +282,7 @@ test('T17 cancellation during startStream or dictationFinish releases resources 
   assert.equal(duringFinish.rpcCalls.filter(c=>c.method==='cancel').length,1)
 })
 
-test('T07 0-frame UNAVAILABLE retries once after backoff and succeeds, but never retries twice or after frames',async t=>{
+test('T07 startup UNAVAILABLE before first uploaded chunk retries once after backoff, never twice or after upload',async t=>{
   t.mock.timers.enable({apis:['setTimeout']})
   const f1=fixture(15000,300)
   let calls=0
@@ -304,18 +304,21 @@ test('T07 0-frame UNAVAILABLE retries once after backoff and succeeds, but never
 
   const f2=fixture(15000,300)
   await f2.speech.start()
+  for (let i=0;i<6;i++) f2.sendFrame(i)
   f2.emitError({code:'UNAVAILABLE'})
   await next();await next()
   assert.equal(f2.states.at(-1)?.[0],'starting')
   t.mock.timers.tick(300)
   await next();await next();await next()
   assert.equal(f2.states.at(-1)?.[0],'recording')
+  assert.equal(f2.startCount,2)
   f2.emitError({code:'UNAVAILABLE'})
   assert.deepEqual(f2.states.at(-1),['unavailable',undefined,'UNAVAILABLE'])
 
   const f3=fixture(15000,300)
   await f3.speech.start()
-  f3.sendFrame(0)
+  for (let i=0;i<15;i++) f3.sendFrame(i)
+  await next()
   f3.emitError({code:'UNAVAILABLE'})
   assert.deepEqual(f3.states.at(-1),['unavailable',undefined,'UNAVAILABLE'])
   assert.equal(f3.startCount,1)
